@@ -14,6 +14,7 @@ struct ToolbarActions {
     var zoomIn: () -> Void
     var zoomOut: () -> Void
     var fitWidth: () -> Void
+    var setPagesPerRow: (Int) -> Void
     var exportPDF: () -> Void
     var exportPagePDF: () -> Void
     var exportPagePNG: () -> Void
@@ -55,13 +56,27 @@ struct NotebookToolbar: View {
             toolPicker
             Divider().frame(height: 26)
             ViewThatFits(in: .horizontal) {
-                options(compact: false)
-                options(compact: true)
+                toolbarControls(compact: false)
+                toolbarControls(compact: true)
+                // Keep More reachable even when the active tool has many options.
+                ScrollView(.horizontal, showsIndicators: false) {
+                    toolbarControls(compact: true)
+                }
             }
-            .id("\(tools.tool.rawValue)-\(canvas.hasSelection)")
-            .transition(.opacity.combined(with: .offset(y: 4)))
-            .animation(spring, value: tools.tool)
-            .animation(spring, value: canvas.hasSelection)
+            moreMenu
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 50)
+        .background(.bar)
+    }
+
+    private func toolbarControls(compact: Bool) -> some View {
+        HStack(spacing: compact ? 6 : 12) {
+            options(compact: compact)
+                .id("\(tools.tool.rawValue)-\(canvas.hasSelection)")
+                .transition(.opacity.combined(with: .offset(y: 4)))
+                .animation(spring, value: tools.tool)
+                .animation(spring, value: canvas.hasSelection)
             Spacer(minLength: 6)
             saveStatus
             Button { ui.audioPopover.toggle() } label: {
@@ -99,11 +114,7 @@ struct NotebookToolbar: View {
                 iconButton("arrow.uturn.backward", help: "Undo (⌘Z)", enabled: session.canUndo) { session.undoManager.undo() }
                 iconButton("arrow.uturn.forward", help: "Redo (⇧⌘Z)", enabled: session.canRedo) { session.undoManager.redo() }
             }
-            moreMenu
         }
-        .padding(.horizontal, 12)
-        .frame(height: 50)
-        .background(.bar)
     }
 
     // MARK: Tools
@@ -358,13 +369,41 @@ struct NotebookToolbar: View {
             .menuStyle(.borderlessButton).fixedSize().help("Insert")
     }
 
+    private var pageLayoutPicker: some View {
+        Picker("Pages per Row", selection: Binding(get: { canvas.pagesPerRow }, set: actions.setPagesPerRow)) {
+            ForEach(CanvasState.columnOptions, id: \.self) { count in
+                Text(count == 1 ? "1 Page per Row" : "\(count) Pages per Row").tag(count)
+            }
+        }
+        .pickerStyle(.inline)
+    }
+
+    private var pageLayoutMenu: some View {
+        Menu {
+            pageLayoutPicker
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "rectangle.split.2x1")
+                Text("\(canvas.pagesPerRow)").font(.callout.monospacedDigit())
+            }
+            .foregroundStyle(canvas.pagesPerRow > 1 ? Color.accentColor : .primary)
+        }
+        .menuStyle(.borderlessButton).fixedSize()
+        .help("Pages per row (⇧⌘2 switches between one and two)")
+        .accessibilityLabel("Pages per row")
+        .accessibilityValue("\(canvas.pagesPerRow)")
+    }
+
     private var pageControls: some View {
         let bookmarked = session.currentPage?.bookmark != nil
+        let row = session.currentPageIndex / canvas.pagesPerRow
+        let lastRow = (session.notebook.pages.count - 1) / canvas.pagesPerRow
         return HStack(spacing: 2) {
-            iconButton("chevron.up", help: "Previous page", enabled: session.currentPageIndex > 0) { actions.previousPage() }
+            pageLayoutMenu
+            iconButton("chevron.up", help: canvas.pagesPerRow > 1 ? "Previous row" : "Previous page", enabled: row > 0) { actions.previousPage() }
             Text("\(session.currentPageIndex + 1) / \(session.notebook.pages.count)")
                 .font(.callout.monospacedDigit()).foregroundStyle(.secondary).frame(minWidth: 44)
-            iconButton("chevron.down", help: "Next page", enabled: session.currentPageIndex < session.notebook.pages.count - 1) { actions.nextPage() }
+            iconButton("chevron.down", help: canvas.pagesPerRow > 1 ? "Next row" : "Next page", enabled: row < lastRow) { actions.nextPage() }
             iconButton(bookmarked ? "bookmark.fill" : "bookmark", help: "Bookmark this page", enabled: true) { actions.toggleBookmark() }
                 .foregroundStyle(bookmarked ? Color.orange : .primary)
             Menu {
@@ -391,11 +430,13 @@ struct NotebookToolbar: View {
             Button("Zoom Out") { actions.zoomOut() }
             Button("Fit Width") { actions.fitWidth() }
             Divider()
+            pageLayoutPicker
+            Divider()
             Button("Export Notebook as PDF…") { actions.exportPDF() }
             Button("Export This Page as PDF…") { actions.exportPagePDF() }
             Button("Export This Page as PNG…") { actions.exportPagePNG() }
         } label: { Image(systemName: "square.and.arrow.up") }
-            .menuStyle(.borderlessButton).fixedSize().help("Zoom & export")
+            .menuStyle(.borderlessButton).fixedSize().help("Page layout, zoom & export")
     }
 
     private func iconButton(_ name: String, help: String, enabled: Bool, _ action: @escaping () -> Void) -> some View {
@@ -603,6 +644,7 @@ final class NotebookWindowController: NSWindowController, NSWindowDelegate {
             zoomIn: { [weak self] in self?.canvas.zoom(by: 1.25) },
             zoomOut: { [weak self] in self?.canvas.zoom(by: 0.8) },
             fitWidth: { [weak self] in self?.canvas.zoomToFitWidth() },
+            setPagesPerRow: { [weak self] count in self?.canvas.setPagesPerRow(count) },
             exportPDF: { [weak self] in self?.exportPDF(currentPageOnly: false) },
             exportPagePDF: { [weak self] in self?.exportPDF(currentPageOnly: true) },
             exportPagePNG: { [weak self] in self?.exportPagePNG() },
@@ -749,7 +791,7 @@ final class NotebookWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func goToPage(offset: Int) {
-        canvas.scrollToPage((session.currentPageIndex + offset).clamped(0, session.notebook.pages.count - 1))
+        canvas.turnPage(by: offset)
     }
 
     func toggleBookmark() {

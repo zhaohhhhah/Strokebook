@@ -263,6 +263,7 @@ extension CanvasView {
         let pb = sender.draggingPasteboard
         let windowPoint = sender.draggingLocation
         let pv = pageViews.first { $0.bounds.contains($0.convert(windowPoint, from: nil)) } ?? currentPageView
+        if let pv { activatePage(pv) }
         let point = pv.map { $0.convert(windowPoint, from: nil) }
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             importFiles(urls, on: pv, at: point)
@@ -278,6 +279,8 @@ extension CanvasView {
     // MARK: Clipboard
 
     private static let pasteboardType = NSPasteboard.PasteboardType("local.inkwell.items")
+    // The synthetic pen exercises copy/paste without replacing the user's clipboard.
+    private static let clipboard: NSPasteboard = CommandLine.arguments.contains("--screenshot") ? .withUniqueName() : .general
 
     /// What Strokebook copies: strokes and elements plus any assets the elements need, so pasting into a
     /// different notebook keeps the images.
@@ -295,7 +298,7 @@ extension CanvasView {
         var assets: [UUID: Data] = [:]
         for e in elements { if let a = e.imageAsset { assets[a] = session.notebook.assets[a] } }
         let items = ClipboardItems(strokes: strokes, elements: elements, assets: assets)
-        let pb = NSPasteboard.general
+        let pb = Self.clipboard
         pb.clearContents()
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
@@ -319,7 +322,7 @@ extension CanvasView {
     @objc func paste(_ sender: Any?) {
         // Paste next to what's selected; otherwise onto the page in view.
         guard let pv = selection?.page ?? currentPageView else { return }
-        let pb = NSPasteboard.general
+        let pb = Self.clipboard
         if let data = pb.data(forType: Self.pasteboardType), let items = try? PropertyListDecoder().decode(ClipboardItems.self, from: data) {
             pasteItems(items, on: pv)
         } else if let img = pb.data(forType: .png) ?? pb.data(forType: .tiff) {

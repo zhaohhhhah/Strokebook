@@ -30,8 +30,9 @@ struct HelpView: View {
             ("Pinch, or ⌘ + scroll", "Zoom"),
             ("Two-finger double-tap", "Zoom in on that spot / back to fit"),
             ("Space + drag", "Move the page"),
-            ("Page Up / Down, Home / End", "Previous / next, first / last page"),
-            ("Mouse back / forward buttons", "Previous / next page"),
+            ("⇧⌘2", "Toggle two pages. Choose 1–4 in View → Pages per Row."),
+            ("Page Up / Down, Home / End", "Previous / next row, first / last page"),
+            ("Mouse back / forward buttons", "Previous / next row"),
             ("⌥⌘Z", "Zoom window: write large, ink lands small"),
         ]),
         ("Tools", "keyboard", [

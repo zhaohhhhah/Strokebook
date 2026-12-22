@@ -340,6 +340,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func zoomOut() { frontNotebook?.canvas.zoom(by: 0.8) }
     @objc func actualSize() { frontNotebook?.canvas.zoomToActualSize() }
     @objc func fitWidth() { frontNotebook?.canvas.zoomToFitWidth() }
+    @objc func choosePageLayout(_ item: NSMenuItem) {
+        frontNotebook?.canvas.setPagesPerRow(item.tag)
+    }
+    @objc func toggleTwoPages() {
+        guard let canvas = frontNotebook?.canvas else { return }
+        canvas.setPagesPerRow(canvas.state.pagesPerRow == 2 ? 1 : 2)
+    }
     @objc func deleteSelection() { frontNotebook?.canvas.deleteSelection() }
     @objc func duplicateSelection() { frontNotebook?.canvas.duplicateSelection() }
     @objc func selectAllInk() { frontNotebook?.canvas.selectAllOnCurrentPage() }
@@ -348,6 +355,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let nb = frontNotebook
         switch item.action {
+        case #selector(toggleTwoPages):
+            item.title = nb?.canvas.state.pagesPerRow == 2 ? "Switch to One Page" : "Switch to Two Pages"
+            return nb != nil
+        case #selector(choosePageLayout(_:)):
+            item.state = nb?.canvas.state.pagesPerRow == item.tag ? .on : .off
+            return nb != nil
+        case #selector(nextPage), #selector(previousPage):
+            let next = item.action == #selector(nextPage)
+            let columns = nb?.canvas.state.pagesPerRow ?? 1
+            item.title = (next ? "Next " : "Previous ") + (columns == 1 ? "Page" : "Row")
+            guard let session = nb?.session else { return false }
+            let row = session.currentPageIndex / columns
+            return next ? row < (session.notebook.pages.count - 1) / columns : row > 0
         case #selector(exportPagePDF), #selector(exportPagePNG), #selector(insertImage), #selector(toggleSidebar), #selector(toggleBookmark):
             return nb != nil
         case #selector(openSelectedNotebook), #selector(trashSelectedNotebook):
@@ -378,7 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return nb?.canvas.hasSelection ?? false
         case #selector(convertToText):
             return nb?.canvas.state.selectionHasInk ?? false
-        case #selector(exportPDF), #selector(renameNotebook), #selector(addPage), #selector(nextPage), #selector(previousPage),
+        case #selector(exportPDF), #selector(renameNotebook), #selector(addPage),
              #selector(zoomIn), #selector(zoomOut), #selector(actualSize), #selector(fitWidth), #selector(selectAllInk):
             return nb != nil
         case #selector(deletePage):
@@ -483,7 +503,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             item("Next Page", #selector(nextPage), String(UnicodeScalar(NSDownArrowFunctionKey)!), [.command], target: me),
             item("Previous Page", #selector(previousPage), String(UnicodeScalar(NSUpArrowFunctionKey)!), [.command], target: me),
         ])
+        let layout = NSMenuItem(title: "Pages per Row", action: nil, keyEquivalent: "")
+        let columns = NSMenu(title: layout.title)
+        for count in CanvasState.columnOptions {
+            let option = item(count == 1 ? "1 Page" : "\(count) Pages", #selector(choosePageLayout(_:)), target: me)
+            option.tag = count
+            columns.addItem(option)
+        }
+        layout.submenu = columns
         menu("View", [
+            layout,
+            item("Switch to Two Pages", #selector(toggleTwoPages), "2", [.command, .shift], target: me),
+            .separator(),
             item("Zoom In", #selector(zoomIn), "=", target: me),
             item("Zoom Out", #selector(zoomOut), "-", target: me),
             item("Actual Size", #selector(actualSize), "0", target: me),
@@ -545,6 +576,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     c.canvas.scrollToPage(0)
                     win.displayIfNeeded()
                     snap(win, "4-features.png")
+                    for count in [2, 4] {
+                        c.canvas.setPagesPerRow(count)
+                        RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+                        win.displayIfNeeded()
+                        snap(win, "layout-\(count).png")
+                    }
+                    c.canvas.setPagesPerRow(1)
                     c.close()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
                         snap(self.libraryWindow, "3-library-after.png")
@@ -725,12 +763,52 @@ enum SyntheticPen {
         fails += exerciseV3(on: pv, in: window, canvas: canvas, tools: tools, session: session, store: store)
         fails += exerciseV4(on: pv, in: window, canvas: canvas, tools: tools, session: session)
         fails += exercisePDF(on: pv, in: window, canvas: canvas, tools: tools, session: session, store: store)
+        fails += exercisePageGrid(in: window, canvas: canvas)
 
         // Save and reload from disk: identical strokes.
         session.flush()
         if let back = try? store.load(id: session.notebook.id).notebook {
             expect(back.pages == session.notebook.pages, "reloaded pages identical")
         } else { fails.append("reload failed") }
+        return fails
+    }
+
+    /// Use the four pages from the PDF test, including the two imported pages.
+    static func exercisePageGrid(in window: NSWindow, canvas: CanvasView) -> [String] {
+        guard canvas.pageViews.count >= 4 else { return ["missing grid test pages"] }
+        var fails: [String] = []
+        func expect(_ c: Bool, _ m: String) { if !c { fails.append(m) } }
+        let session = canvas.session
+        let original = session.notebook.pages
+        canvas.scrollToPage(1)
+        canvas.setPagesPerRow(2)
+        let left = canvas.pageViews[0], right = canvas.pageViews[1]
+        expect(left.frame.maxX < right.frame.minX && left.frame.minY == right.frame.minY, "two columns")
+        expect(session.currentPageIndex == 1, "right page survives reflow")
+        canvas.scrollToPage(0)
+        canvas.tools.tool = .pen
+        gesture(0, on: right, in: window, canvas: canvas) { u in (100 + u * 100, 350, 0.6) }
+        expect(session.currentPageIndex == 1 && right.page.strokes.count == original[1].strokes.count + 1,
+               "right page receives ink and focus")
+        gesture(1, on: right, in: window, canvas: canvas) { u in (150, 310 + u * 80, 0.5) }
+        expect(right.page.strokes == original[1].strokes && left.page == original[0], "right eraser isolated")
+        canvas.turnPage(by: 1)
+        expect(session.currentPageIndex == 3, "next row retains column")
+        canvas.turnPage(by: -1)
+        expect(session.currentPageIndex == 1, "previous row retains column")
+        canvas.setPagesPerRow(3)
+        expect(canvas.pageViews[3].frame.minY > left.frame.maxY, "three columns wrap")
+        canvas.setPagesPerRow(4)
+        let clip = canvas.scrollView.contentView
+        expect(canvas.pageViews.prefix(4).allSatisfy {
+            $0.frame.minX >= clip.bounds.minX && $0.frame.maxX <= clip.bounds.maxX
+        }, "fit width shows four columns")
+        canvas.zoom(by: 3)
+        canvas.scrollToPage(3)
+        expect(clip.bounds.intersects(canvas.pageViews[3].frame), "zoomed jump reveals right column")
+        canvas.setPagesPerRow(1)
+        expect(session.currentPageIndex == 3 && right.frame.minY > left.frame.maxY, "single column restored")
+        expect(session.notebook.pages.map(\.id) == original.map(\.id), "layout preserves page order")
         return fails
     }
 
@@ -1272,7 +1350,14 @@ enum SyntheticPen {
             ctx.endPDFPage()
         }
         ctx.closePDF()
-        guard let doc = PDFDocument(url: url) else { return ["test PDF"] }
+        // PDFKit can reuse the original bytes when only an outline was added.
+        // Create a fresh document so the test fixture actually contains the outline.
+        guard let source = PDFDocument(url: url) else { return ["test PDF"] }
+        let doc = PDFDocument()
+        for i in 0..<source.pageCount {
+            guard let page = source.page(at: i) else { return ["test PDF page"] }
+            doc.insert(page, at: i)
+        }
         let root = PDFOutline()
         for (i, label) in ["Chapter 1: Light", "Chapter 2: Carbon"].enumerated() {
             let item = PDFOutline()

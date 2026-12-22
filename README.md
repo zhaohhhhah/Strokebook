@@ -64,7 +64,9 @@ Use a throwaway `--library` folder so it never touches your notebooks.
 | Shift while drawing | Straight line snapped to 15° |
 | Write a sum ending in = and pause | The answer appears (Settings › Answer sums as I write) |
 | Text tool: click a box / drag a box | Edit it / move it |
-| Page Up/Down, Home/End, mouse back/forward | Change page |
+| ⇧⌘2 | Switch between one and two pages per row |
+| Page Up/Down, mouse back/forward | Previous or next row |
+| Home/End | First or last page |
 | Esc | Cancel the current gesture, then deselect |
 | ⌘? | Gestures & Shortcuts window |
 | ⌘ + scroll, or pinch | Zoom around the pointer |
@@ -75,6 +77,11 @@ Use a throwaway `--library` folder so it never touches your notebooks.
 Settings (⌘,) has pressure feel (Soft/Natural/Firm), prediction, hold-to-straighten and pen-only mode.
 
 ## Working with PDFs
+
+Choose **View → Pages per Row** or the layout menu beside the page counter to show 1–4 pages
+side by side. The setting is remembered on this Mac for each notebook. Click or write on a
+page to target it for bookmarking, deleting or exporting. Use ⌘9 to fit the row to the window.
+Changing the layout keeps the original page sizes, ink coordinates and PDF export order.
 
 - **Bring PDFs in:** Library › Import PDF (⇧⌘O), drag PDFs onto the library, Finder › Open With › Strokebook, or drop one on the Dock icon. Inside a notebook, Insert › Image or PDF… (or drag a PDF onto the page) adds its pages after the current one.
 - **Every tool works on PDF pages:** pen, highlighter, eraser, lasso, text boxes, images, tape, ruler, zoom window, audio, links.

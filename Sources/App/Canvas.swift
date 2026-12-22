@@ -40,6 +40,8 @@ final class ZoomScrollView: NSScrollView {
 
 /// Selection facts the toolbar shows actions for.
 final class CanvasState: ObservableObject {
+    static let columnOptions = 1...4
+    @Published fileprivate(set) var pagesPerRow = 1
     @Published var hasSelection = false
     @Published var selectionHasInk = false
     @Published var selectionLink: String?
@@ -56,8 +58,11 @@ final class CanvasView: NSView {
     private(set) var pageViews: [PageView] = []
     var bag = Set<AnyCancellable>()
 
-    static let pageGap: CGFloat = 32
-    static let margin: CGFloat = 40
+    private var grid = PageGrid(sizes: [], columns: 1)
+    private var adjustingViewport = false
+    private var lastClipWidth: CGFloat = 0
+    private weak var outlinedPage: PageView?
+    private var layoutKey: String { "pagesPerRow-\(session.notebook.id.uuidString)" }
 
     // Gesture state
     enum Gesture {
@@ -130,6 +135,8 @@ final class CanvasView: NSView {
         self.session = session
         self.tools = tools
         super.init(frame: .zero)
+        let columns = UserDefaults.standard.integer(forKey: layoutKey)
+        if CanvasState.columnOptions.contains(columns) { state.pagesPerRow = columns }
         wantsLayer = true
         layer?.backgroundColor = NSColor.underPageBackgroundColor.cgColor
 
@@ -168,6 +175,7 @@ final class CanvasView: NSView {
 
         session.pageContentChanged = { [weak self] id, area in self?.pageContentChanged(id, area: area) }
         session.pagesChanged = { [weak self] in self?.rebuildPages(animated: true) }
+        session.$currentPageIndex.sink { [weak self] i in self?.outlineActivePage(i) }.store(in: &bag)
 
         clip.postsBoundsChangedNotifications = true
         NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification, object: clip)
@@ -205,20 +213,32 @@ final class CanvasView: NSView {
 
     // MARK: Pages
 
+    func setPagesPerRow(_ count: Int) {
+        guard CanvasState.columnOptions.contains(count), count != state.pagesPerRow else { return }
+        endTextEditing()
+        endGesture()
+        state.pagesPerRow = count
+        // A local viewing preference, never an edit to the notebook or PDF.
+        if count == 1 { UserDefaults.standard.removeObject(forKey: layoutKey) }
+        else { UserDefaults.standard.set(count, forKey: layoutKey) }
+        rebuildPages()
+        zoomToFitWidth()
+    }
+
     func rebuildPages(animated: Bool = false) {
-        let animate = animated && !Motion.reduced && window != nil
+        let wasFitted = isFitted(at: scrollView.contentView.frame.width)
+        let oldWidth = grid.size.width
+        adjustingViewport = true
+        // Keep pointer hit testing in sync when inserting a page reflows multiple rows.
+        let animate = animated && state.pagesPerRow == 1 && !Motion.reduced && window != nil
         let existing = Dictionary(uniqueKeysWithValues: pageViews.map { ($0.page.id, $0) })
         var views: [PageView] = []
-        let maxWidth = session.notebook.pages.map { $0.pageSize.width }.max() ?? 595
-        var y = Self.pageGap
-        for page in session.notebook.pages {
+        grid = PageGrid(sizes: session.notebook.pages.map(\.pageSize), columns: state.pagesPerRow)
+        for (page, frame) in zip(session.notebook.pages, grid.frames) {
             let pv = existing[page.id] ?? PageView(page: page)
             pv.canvas = self
             pv.assets = session.assets
             if pv.page != page { pv.page = page; pv.needsDisplay = true }
-            let size = page.pageSize
-            let frame = CGRect(x: Self.margin + (maxWidth - size.width) / 2, y: y, width: size.width, height: size.height)
-            y += size.height + Self.pageGap
             if pv.superview == nil {
                 pv.frame = frame
                 docView.addSubview(pv)
@@ -254,14 +274,21 @@ final class CanvasView: NSView {
             }
         }
         pageViews = views
-        docView.frame = CGRect(x: 0, y: 0, width: maxWidth + 2 * Self.margin, height: y)
+        docView.frame = CGRect(origin: .zero, size: grid.size)
         // The zoom box's page was deleted: move the box to the page in view.
         if let z = zoomWriter, !(z.pageView.map { pv in views.contains { $0 === pv } } ?? false), let pv = views.first {
             z.detach()
             z.attach(to: currentPageView ?? pv)
         }
         window?.invalidateCursorRects(for: docView)
-        updateCurrentPage()
+        adjustingViewport = false
+        outlineActivePage(session.currentPageIndex)
+        guard animated else { return }
+        if wasFitted && oldWidth != grid.size.width {
+            zoomToFitWidth()
+        } else if grid.columns > 1, let page = currentPageView, !scrollView.contentView.bounds.intersects(page.frame) {
+            scrollToPage(session.currentPageIndex)
+        }
     }
 
     private func pageContentChanged(_ id: UUID, area: CGRect?) {
@@ -273,13 +300,9 @@ final class CanvasView: NSView {
     }
 
     private func updateCurrentPage() {
-        let visible = scrollView.contentView.bounds
-        let probe = CGPoint(x: visible.midX, y: visible.minY + visible.height * 0.35)
-        let best = pageViews.enumerated().min { a, b in
-            abs(a.element.frame.midY - probe.y) - (a.element.frame.contains(probe) ? 1e6 : 0)
-                < abs(b.element.frame.midY - probe.y) - (b.element.frame.contains(probe) ? 1e6 : 0)
-        }
-        if let i = best?.offset, i != session.currentPageIndex {
+        guard !adjustingViewport else { return }
+        if let i = grid.activePage(in: scrollView.contentView.bounds, keeping: session.currentPageIndex),
+           i != session.currentPageIndex {
             session.currentPageIndex = i
             if pageViews.count > 1, i != lastHUDPage {
                 lastHUDPage = i
@@ -288,14 +311,39 @@ final class CanvasView: NSView {
         }
     }
 
+    func activatePage(_ pv: PageView) {
+        guard currentPageView !== pv, let i = pageViews.firstIndex(where: { $0 === pv }) else { return }
+        session.currentPageIndex = i
+    }
+
+    /// The outline lives on the view, so no border is ever printed or exported.
+    private func outlineActivePage(_ index: Int) {
+        outlinedPage?.layer?.borderWidth = 0
+        guard grid.columns > 1, pageViews.indices.contains(index) else { return }
+        outlinedPage = pageViews[index]
+        outlinedPage?.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.6).cgColor
+        outlinedPage?.layer?.borderWidth = 1.25 / scrollView.magnification
+    }
+
+    func turnPage(by rows: Int) {
+        if let i = grid.destination(from: session.currentPageIndex, by: rows) { scrollToPage(i) }
+    }
+
     func scrollToPage(_ index: Int) {
-        guard pageViews.indices.contains(index) else { return }
-        let target = pageViews[index].frame
+        guard grid.frames.indices.contains(index) else { return }
+        let target = grid.frames[index]
         let clip = scrollView.contentView
-        clip.scroll(to: clip.constrainBoundsRect(NSRect(x: clip.bounds.origin.x, y: target.minY - Self.pageGap / 2,
-                                                         width: clip.bounds.width, height: clip.bounds.height)).origin)
+        var viewport = clip.bounds
+        viewport.origin.y = target.minY - PageGrid.gap / 2
+        if grid.columns > 1 && (target.minX < viewport.minX || target.maxX > viewport.maxX) {
+            viewport.origin.x = target.midX - viewport.width / 2
+        }
+        let wasAdjusting = adjustingViewport
+        adjustingViewport = true
+        clip.scroll(to: clip.constrainBoundsRect(viewport).origin)
         scrollView.reflectScrolledClipView(clip)
-        session.currentPageIndex = index
+        adjustingViewport = wasAdjusting
+        if session.currentPageIndex != index { session.currentPageIndex = index }
     }
 
     var currentPageView: PageView? {
@@ -311,10 +359,14 @@ final class CanvasView: NSView {
     // MARK: Zoom
 
     func zoomToFitWidth() {
-        let available = scrollView.contentView.bounds.width * scrollView.magnification
-        guard available > 50, docView.frame.width > 0 else { return }
-        scrollView.magnification = (available / docView.frame.width).clamped(0.4, 1.6)
+        guard scrollView.contentView.frame.width > 50, !pageViews.isEmpty else { return }
+        adjustingViewport = true
+        // Even four landscape pages must fit when the sidebar is open.
+        let fit = fitMagnification
+        scrollView.minMagnification = min(0.25, fit)
+        scrollView.magnification = fit
         scrollToPage(session.currentPageIndex)
+        adjustingViewport = false
         magnificationChanged()
     }
 
@@ -328,8 +380,24 @@ final class CanvasView: NSView {
     func zoomToActualSize() { zoom(by: 1 / scrollView.magnification) }
 
     private var fitMagnification: CGFloat {
-        let available = scrollView.contentView.bounds.width * scrollView.magnification
-        return docView.frame.width > 0 ? (available / docView.frame.width).clamped(0.4, 1.6) : 1
+        fitMagnification(for: scrollView.contentView.frame.width)
+    }
+
+    private func fitMagnification(for width: CGFloat) -> CGFloat {
+        (width / grid.size.width).clamped(0.005, 1.6)
+    }
+
+    private func isFitted(at width: CGFloat) -> Bool {
+        width > 50 && abs(scrollView.magnification - fitMagnification(for: width)) < 0.001
+    }
+
+    override func layout() {
+        super.layout()
+        let width = scrollView.contentView.frame.width
+        guard width != lastClipWidth else { return }
+        let refit = !adjustingViewport && isFitted(at: lastClipWidth)
+        lastClipWidth = width
+        if refit { zoomToFitWidth() }
     }
 
     /// Two-finger double-tap: zoom in on that spot, or back out to fit the width.
@@ -344,6 +412,7 @@ final class CanvasView: NSView {
     }
 
     func magnificationChanged(announce: Bool = false) {
+        outlineActivePage(session.currentPageIndex)
         if announce { showHUD("\(Int((scrollView.magnification * 100).rounded()))%", symbol: "magnifyingglass") }
         refreshCursor()
         for pv in pageViews where pv.page.background != nil { pv.needsDisplay = true } // sharper PDF raster
@@ -436,6 +505,8 @@ final class CanvasView: NSView {
         let p = location(e, in: pv)
         downPagePoint = p
 
+        if e.type == .leftMouseDown || e.type == .rightMouseDown { activatePage(pv) }
+
         // ⌥-click places the zoom window's writing box.
         if inputMapper == nil, e.type == .leftMouseDown, e.modifierFlags.contains(.option), let z = zoomWriter {
             z.moveTarget(to: p, on: pv)
@@ -453,7 +524,7 @@ final class CanvasView: NSView {
             return
         case .otherMouseDown where e.buttonNumber == 3 || e.buttonNumber == 4:
             // Mouse back / forward side buttons: previous / next page.
-            scrollToPage((session.currentPageIndex + (e.buttonNumber == 3 ? -1 : 1)).clamped(0, pageViews.count - 1))
+            turnPage(by: e.buttonNumber == 3 ? -1 : 1)
             return
         case .otherMouseDown:
             // Upper pen button ("middle click"): hold = pan, click = undo.
@@ -1100,8 +1171,8 @@ final class CanvasView: NSView {
         case 53:                                                              // escape: cancel, then deselect
             if case .none = gesture {} else { endGesture(); return }
             if selection != nil { clearSelection(); return }
-        case 116: scrollToPage(max(0, session.currentPageIndex - 1)); return           // page up
-        case 121: scrollToPage(min(pageViews.count - 1, session.currentPageIndex + 1)); return // page down
+        case 116: turnPage(by: -1); return                                           // page up
+        case 121: turnPage(by: 1); return                                            // page down
         case 115: scrollToPage(0); return                                              // home
         case 119: scrollToPage(pageViews.count - 1); return                            // end
         case 36:                                                              // return: edit selected text

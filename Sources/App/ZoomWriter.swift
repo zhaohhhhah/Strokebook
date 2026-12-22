@@ -97,6 +97,7 @@ final class ZoomWriter: NSView {
         box.origin.y = box.minY.clamped(page.minY, page.maxY - box.height)
         let oldPath = targetLayer.path
         if pageView !== pv {
+            canvas.activatePage(pv)
             targetLayer.removeFromSuperlayer()
             pv.overlay.addSublayer(targetLayer)
             pageView = pv

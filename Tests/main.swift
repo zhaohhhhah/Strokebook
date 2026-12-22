@@ -63,6 +63,83 @@ test("moved strokes equal their reloaded selves") {
     check(back == moved, "bounds recomputed identically after move + reload")
 }
 
+// MARK: Continuous page layout
+
+test("page grid centres mixed-size rows and leaves each page at its original size") {
+    let portrait = CGSize(width: 595, height: 842), landscape = CGSize(width: 842, height: 595)
+    // Eleven pages leave one, two and three pages in the final row at 2, 3 and 4 columns.
+    let sizes = (0..<11).map { $0.isMultiple(of: 3) ? landscape : portrait }
+    for columns in 1...4 {
+        let grid = PageGrid(sizes: sizes, columns: columns)
+        let frames = grid.frames
+        check(frames.map(\.size) == sizes, "\(columns) columns preserve page order and dimensions")
+        guard frames.count == sizes.count else { continue }
+        var bottom: CGFloat = 0
+        for start in stride(from: 0, to: sizes.count, by: columns) {
+            let row = frames[start..<min(start + columns, sizes.count)]
+            let first = row.first!, last = row.last!
+            check(first.minY >= bottom, "row starting at \(start) clears the tallest preceding page")
+            check(row.allSatisfy { $0.minY == first.minY }, "pages in row starting at \(start) align at the top")
+            check(zip(row, row.dropFirst()).allSatisfy { $0.maxX <= $1.minX }, "pages read left to right without overlap")
+            let left = first.minX, right = grid.size.width - last.maxX
+            check(left > 0 && abs(left - right) < 0.001, "\(columns) columns centre row starting at \(start)")
+            bottom = row.map(\.maxY).max()!
+        }
+        check(grid.size.height >= bottom, "the last row fits inside the document")
+    }
+}
+
+test("a single page stays centred with no neighbours in a wider grid") {
+    let grid = PageGrid(sizes: [CGSize(width: 600, height: 800)], columns: 4)
+    check(grid.frames.count == 1, "no placeholder pages")
+    guard let page = grid.frames.first else { return }
+    check(abs(page.midX - grid.size.width / 2) < 0.001, "single page centred")
+    check(grid.activePage(in: page, keeping: 0) == 0, "only page remains active")
+    check(grid.destination(from: 0, by: -1) == nil && grid.destination(from: 0, by: 1) == nil, "no adjacent rows")
+}
+
+test("row navigation preserves the column and stops at the document edges") {
+    for columns in 1...4 {
+        let last = 2 * columns
+        let grid = PageGrid(sizes: Array(repeating: CGSize(width: 600, height: 800), count: last + 1), columns: columns)
+        for i in 0..<columns {
+            check(grid.destination(from: i, by: -1) == nil, "no row above the first")
+            check(grid.destination(from: i, by: 1) == i + columns, "down one row in column \(i)")
+            check(grid.destination(from: i + columns, by: -1) == i, "up one row in column \(i)")
+            check(grid.destination(from: i + columns, by: 1) == last, "short final row falls back to its last page")
+        }
+        check(grid.destination(from: last, by: 1) == nil, "no row below the last")
+    }
+    let grid = PageGrid(sizes: Array(repeating: CGSize(width: 600, height: 800), count: 6), columns: 4)
+    check(grid.destination(from: 0, by: 1) == 4, "an available column in a short row is preserved")
+    check(grid.destination(from: 3, by: 1) == 5, "a missing column selects the last page of the short row")
+    check(grid.destination(from: 5, by: -1) == 1, "up from a centred short row follows logical columns")
+}
+
+test("zooming beside a short last row never selects a hidden page") {
+    let grid = PageGrid(sizes: Array(repeating: CGSize(width: 595, height: 842), count: 5), columns: 4)
+    let corner = CGRect(x: 2056, y: 720, width: 500, height: 500)
+    check(grid.activePage(in: corner, keeping: 3) == 3, "the fourth page remains visible above a blank margin")
+    check(grid.activePage(in: corner, keeping: 0) == 3, "fall back to the visible page above")
+    check(grid.activePage(in: corner.offsetBy(dx: 0, dy: 400), keeping: 3) == nil, "no page in a blank viewport")
+    let long = PageGrid(sizes: Array(repeating: CGSize(width: 595, height: 842), count: 12), columns: 4)
+    let bottom = CGRect(x: 0, y: long.size.height - 2000, width: long.size.width, height: 2000)
+    check(long.activePage(in: bottom, keeping: 0) == 8, "the last row is reachable at fit width")
+    check(long.activePage(in: bottom.offsetBy(dx: 0, dy: -2), keeping: 11) == 11, "small scroll keeps the active last page")
+}
+
+test("active page follows the visible row and respects horizontal panning") {
+    let grid = PageGrid(sizes: Array(repeating: CGSize(width: 600, height: 800), count: 6), columns: 3)
+    let f = grid.frames
+    guard f.count == 6 else { check(false, "six pages in two rows"); return }
+    let top = f[0].union(f[2]), bottom = f[3].union(f[5])
+    check(grid.activePage(in: top, keeping: 2) == 2, "right page stays active while the whole row is visible")
+    check(grid.activePage(in: bottom, keeping: 2) == 3, "scrolling to the next row selects its leftmost page")
+    check(grid.activePage(in: f[4].union(f[5]), keeping: 2) == 4, "a new row starts at the leftmost visible page")
+    check(grid.activePage(in: f[4].union(f[5]), keeping: 5) == 5, "panning keeps a still-visible page active")
+    check(grid.activePage(in: f[5], keeping: 3) == 5, "a horizontally hidden page yields to the visible one")
+}
+
 // MARK: Engine
 
 test("1€ filter tolerates duplicate and backwards timestamps") {

@@ -5,9 +5,12 @@ set -euo pipefail
 cd "${0:A:h}"
 
 B=${BUILD_DIR:-build}
-APP=$B/Strokebook.app
+# Sign outside synced folders. File Provider can reattach FinderInfo to a
+# bundle under Documents even after xattr removes it, which breaks codesign.
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/Strokebook.XXXXXXXX")
+APP=$STAGE/Strokebook.app
+trap 'rm -rf "$STAGE"' EXIT
 ARCHS=(${=ARCHS:-arm64 x86_64})
-rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" $B/obj
 
 SDK=$(xcrun --show-sdk-path)
@@ -99,4 +102,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 
 codesign --force --deep --sign - "$APP"
-echo "Built $APP"
+codesign --verify --deep --strict "$APP"
+rm -rf "$B/Strokebook.app"
+mv "$APP" "$B/Strokebook.app"
+echo "Built $B/Strokebook.app"
